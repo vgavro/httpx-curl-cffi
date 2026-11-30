@@ -46,6 +46,10 @@ class PolymorphClient(httpx.AsyncClient):
         else:
             raise TypeError("Unexpected transport")
 
+    @property
+    def is_async(self) -> bool:
+        return isinstance(self._client, httpx.AsyncClient)
+
     async def __aenter__(self) -> Self:
         if isinstance(self._client, httpx.Client):
             self._client.__enter__()

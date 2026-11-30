@@ -1,3 +1,4 @@
+import re
 import ssl
 import sys
 from asyncio import AbstractEventLoop
@@ -357,9 +358,8 @@ class CurlTransportParams(TypedDict, total=False):
     curl_infos: list[CurlInfo]
 
 
-def _curl_cffi_version() -> tuple[int, int]:
-    major, minor = version("curl-cffi").split(".")[:2]
-    return int(major), int(minor)
+# not split by ".", as pre-releases may be "0.16rc1" (not "0.16.0rc1")
+_CURL_CFFI_VERSION = tuple(int(x) for x in re.findall(r"\d+", version("curl-cffi"))[:2])
 
 
 SessionT = TypeVar("SessionT", bound=_BaseSession)
@@ -374,6 +374,10 @@ class BaseCurlTransport(Generic[SessionT]):
     # still you may force curl-cffi not to use stream ONLY in case of bugs,
     # which should be fixed in curl-cffi anyway.
     _stream_enabled: bool = True
+
+    # Request content is streamed by curl as iterable in curl_cffi>=0.16
+    # (pausing on async iterables), read into memory before
+    _stream_request_enabled: bool = _CURL_CFFI_VERSION >= (0, 16)
 
     @staticmethod
     def _create_session_params(
@@ -453,6 +457,14 @@ class BaseCurlTransport(Generic[SessionT]):
     ) -> list[tuple[bytes, bytes]]:
         return [(h, v or b"") for h, v in raw_headers]
 
+    def _is_request_streamed(self, req: _Request) -> bool:
+        # in-memory content (also empty) is not streamed, as curl uploads
+        # with `Transfer-Encoding: chunked` streams without `Content-Length`
+        return self._stream_request_enabled and not isinstance(
+            req.stream,
+            _httpx_of(req).ByteStream,
+        )
+
     def _create_request_params(self, req: _Request) -> dict[str, Any]:
         # as httpx transports, while curl supports more protocols
         if req.url.scheme not in {"http", "https"}:
@@ -476,7 +488,13 @@ class BaseCurlTransport(Generic[SessionT]):
         return {
             "method": req.method,
             "url": str(req.url),
-            "data": req.content,  # expected `req.read` or `req.aread` was called
+            # expected `req.read` or `req.aread` was called unless streamed
+            # (stream iterated by curl, `httpx.StreamConsumed` raised on replay)
+            **(
+                {"content": req.stream}
+                if self._is_request_streamed(req)
+                else {"data": req.content}
+            ),
             "headers": req.headers.raw,
             "timeout": (
                 req.extensions["timeout"]["connect"],
@@ -538,7 +556,7 @@ class CurlTransport(BaseCurlTransport[_SyncSession], _BaseTransport):
     # as curl handle is reset by two threads concurrently (heap corruption)
     # https://github.com/lexiforest/curl_cffi/issues/471
     # https://github.com/lexiforest/curl_cffi/pull/697
-    _stream_enabled = _curl_cffi_version() >= (0, 15)
+    _stream_enabled = _CURL_CFFI_VERSION >= (0, 15)
 
     def __init__(
         self,
@@ -565,7 +583,8 @@ class CurlTransport(BaseCurlTransport[_SyncSession], _BaseTransport):
         request: "httpx2.Request",
     ) -> "httpx2.Response": ...
     def handle_request(self, request: _Request) -> _Response:
-        request.read()
+        if not self._is_request_streamed(request):
+            request.read()
         try:
             # NOTE: cast as `Response | None` inferred by pyright
             # of unannotated `Session.request` in curl_cffi 0.15
@@ -613,7 +632,8 @@ class AsyncCurlTransport(BaseCurlTransport[_AsyncSession], _AsyncBaseTransport):
         request: "httpx2.Request",
     ) -> "httpx2.Response": ...
     async def handle_async_request(self, request: _Request) -> _Response:
-        await request.aread()
+        if not self._is_request_streamed(request):
+            await request.aread()
         try:
             _resp = await self._session.request(
                 **self._create_request_params(request),

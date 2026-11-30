@@ -101,6 +101,9 @@ ignore = [
   # no copyright notices in files, see LICENSE
   # https://docs.astral.sh/ruff/rules/missing-copyright-notice/
   "CPY001",
+  # conflicts with `ruff format`
+  # https://docs.astral.sh/ruff/rules/missing-trailing-comma/
+  "COM812",
 ]
 
 [tool.pytest.ini_options]

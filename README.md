@@ -97,8 +97,6 @@ client = httpx.Client(  # or httpx.AsyncClient
 
 ## TODO
 
-* `httpx.Request` content completely read in memory before sending,
-  not sure if it's fixable with `curl_cffi` at all
 * `CurlTransport.cert` argument should support in-memory data instead of filenames,
   `pathlib.Path` (instead of strings in `httpx._types.CertTypes`) is forced
 
@@ -114,6 +112,11 @@ client = httpx.Client(  # or httpx.AsyncClient
   on errors before response headers (connection refused, timeouts etc.)
   <https://github.com/lexiforest/curl_cffi/issues/471>
   <https://github.com/lexiforest/curl_cffi/pull/697>
+* `httpx.Request` streamed content (iterators, async iterators, multipart files)
+  is read in memory before sending with `curl_cffi<0.16`,
+  as iterable content isn't supported before,
+  so non-replayable streams are replayed on redirects
+  (instead of raising `httpx.StreamConsumed` as native transports)
 
 ## Known limitations
 
