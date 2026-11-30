@@ -109,6 +109,11 @@ client = httpx.Client(  # or httpx.AsyncClient
   `CurlTransport.curl_options={CurlOpt.FRESH_CONNECT: True}`
   <https://github.com/lexiforest/curl_cffi/issues/302>
   <https://github.com/lexiforest/curl_cffi/issues/319>
+* `CurlTransport` (sync) responses are read in memory (not streamed)
+  with `curl_cffi<0.15`, as its stream mode crashes the process
+  on errors before response headers (connection refused, timeouts etc.)
+  <https://github.com/lexiforest/curl_cffi/issues/471>
+  <https://github.com/lexiforest/curl_cffi/pull/697>
 
 ## Known limitations
 

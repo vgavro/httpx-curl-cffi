@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import timedelta
 from functools import cache
 from http.cookiejar import Cookie, CookieJar
+from importlib.metadata import version
 from pathlib import PurePath
 from types import ModuleType
 from typing import (
@@ -356,6 +357,11 @@ class CurlTransportParams(TypedDict, total=False):
     curl_infos: list[CurlInfo]
 
 
+def _curl_cffi_version() -> tuple[int, int]:
+    major, minor = version("curl-cffi").split(".")[:2]
+    return int(major), int(minor)
+
+
 SessionT = TypeVar("SessionT", bound=_BaseSession)
 
 
@@ -528,6 +534,11 @@ class BaseCurlTransport(Generic[SessionT]):
 class CurlTransport(BaseCurlTransport[_SyncSession], _BaseTransport):
     _session_cls: type[_SyncSession] = _SyncSession
     _stream_wrap_cls = CurlSyncByteStream
+    # NOTE: stream mode crashes in curl_cffi<0.15 on errors before response headers,
+    # as curl handle is reset by two threads concurrently (heap corruption)
+    # https://github.com/lexiforest/curl_cffi/issues/471
+    # https://github.com/lexiforest/curl_cffi/pull/697
+    _stream_enabled = _curl_cffi_version() >= (0, 15)
 
     def __init__(
         self,
