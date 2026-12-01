@@ -1,8 +1,10 @@
+import asyncio
 import re
 import ssl
 import sys
 from asyncio import AbstractEventLoop
 from collections.abc import AsyncIterator, Iterator, Sequence
+from contextvars import ContextVar
 from datetime import timedelta
 from functools import cache
 from http.cookiejar import Cookie, CookieJar
@@ -478,11 +480,9 @@ class BaseCurlTransport(Generic[SessionT]):
                     req.headers.pop(header, None)
 
         # httpx has `pool`, `write`, `read`, `connect` timeouts
-        # curl has `--connect-timeout` and overall `--max-time` timeouts.
-        # TODO: `pool` timeout may be implemented with overriding
-        # curl_cffi `requests.AsyncSession.pop_curl`,
-        # it's using asyncio.LifoQueue underneath,
-        # `LifoQueue.get` have no timeout, may be wrapped with `asyncio.timeout`
+        # curl has `--connect-timeout` and overall `--max-time` timeouts,
+        # `pool` timeout is implemented by `AsyncCurlTransport` only
+        # (see `_PoolTimeoutAsyncSession`)
         assert "timeout" in req.extensions
 
         return {
@@ -600,8 +600,32 @@ class CurlTransport(BaseCurlTransport[_SyncSession], _BaseTransport):
         self._session.close()
 
 
+# seconds of `request.extensions["timeout"]["pool"]` (`None` is no timeout),
+# set per request by `AsyncCurlTransport`, as `pop_curl` has no arguments
+_pool_timeout: ContextVar[float | None] = ContextVar("pool_timeout", default=None)
+
+
+class _PoolTimeoutError(Exception):
+    pass
+
+
+class _PoolTimeoutAsyncSession(_AsyncSession):  # type: ignore[type-arg, unused-ignore]
+    """Waits for free curl handle (of `max_clients`) at most `_pool_timeout`,
+    raising `_PoolTimeoutError` (`AsyncSession.pop_curl` waits indefinitely)
+    """
+
+    async def pop_curl(self) -> Curl:
+        timeout = _pool_timeout.get()
+        if timeout is None:
+            return await super().pop_curl()
+        try:
+            return await asyncio.wait_for(super().pop_curl(), timeout)
+        except asyncio.TimeoutError as _exc:
+            raise _PoolTimeoutError from _exc
+
+
 class AsyncCurlTransport(BaseCurlTransport[_AsyncSession], _AsyncBaseTransport):
-    _session_cls: type[_AsyncSession] = _AsyncSession
+    _session_cls: type[_AsyncSession] = _PoolTimeoutAsyncSession
     _stream_wrap_cls = CurlAsyncByteStream
 
     def __init__(
@@ -634,6 +658,7 @@ class AsyncCurlTransport(BaseCurlTransport[_AsyncSession], _AsyncBaseTransport):
     async def handle_async_request(self, request: _Request) -> _Response:
         if not self._is_request_streamed(request):
             await request.aread()
+        token = _pool_timeout.set(request.extensions["timeout"].get("pool"))
         try:
             _resp = await self._session.request(
                 **self._create_request_params(request),
@@ -641,6 +666,11 @@ class AsyncCurlTransport(BaseCurlTransport[_AsyncSession], _AsyncBaseTransport):
             return self._create_response(request, _resp)
         except _RequestError as _exc:
             raise _create_error(request, _exc) from _exc
+        except _PoolTimeoutError as _exc:
+            msg = "Timed out waiting for a free connection"
+            raise _httpx_of(request).PoolTimeout(msg, request=request) from _exc
+        finally:
+            _pool_timeout.reset(token)
 
     async def aclose(self) -> None:
         await self._session.close()

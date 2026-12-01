@@ -257,3 +257,28 @@ def test_error_by_message_default(code: int) -> None:
     names = _CURL_ERRORS[code]
     assert isinstance(names, dict)
     assert list(names)[-1] == ""
+
+
+@pytest.mark.parametrize(
+    "transport",
+    [
+        lambda: httpx.AsyncHTTPTransport(limits=httpx.Limits(max_connections=1)),
+        lambda: AsyncCurlTransport(max_connections=1),
+    ],
+    ids=["httpx_async", "curl_async"],
+)
+async def test_pool_timeout(
+    servers: _Servers,
+    transport: Callable[[], httpx.AsyncBaseTransport],
+) -> None:
+    # the only connection is taken by streamed response, not closed yet
+    # (pool timeout is not implemented by sync transport, as curl is per thread)
+    url = servers.url(_respond(_RESPONSE_HEAD + b"partial", sleep=1))
+    async with (
+        httpx.AsyncClient(transport=transport(), trust_env=False) as client,
+        client.stream("GET", url),
+    ):
+        with pytest.raises(httpx.PoolTimeout) as exc:
+            await client.get(url, timeout=httpx.Timeout(5, pool=0.5))
+    assert type(exc.value) is httpx.PoolTimeout
+    assert exc.value.request.url == url
