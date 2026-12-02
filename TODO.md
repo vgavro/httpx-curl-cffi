@@ -1,38 +1,20 @@
 # TODO
 
-## `curl_cffi>=0.17.1` compatibility
+## `curl_cffi>=0.17.1`
 
-Checked with `curl_cffi==0.17.1b1`: 66 tests fail on
-`AttributeError: 'Response' object has no attribute 'queue'`.
+Compatible (tested by `cffi0171b1` tox env), streaming is reimplemented
+(https://github.com/lexiforest/curl_cffi/pull/888), so workarounds of
+`curl_cffi<0.17.1` are skipped (checked with 0.17.1b1): `quit_now` on
+`CurlAsyncByteStream.aclose` (attribute removed), `abort_transfer` of request
+cancelled before response headers (no pending transfer, handle already released),
+`curl_multi_setopt` called directly (`lib._curl_multi_setopt` exists).
 
-Streaming of `curl_cffi.requests.Response` is reimplemented: `queue`,
-`stream_task`, `astream_task` and `quit_now` attributes are removed in favor
-of private `Response._stream` (`_StreamBody` / `_AsyncStreamBody` of
-`curl_cffi.requests.streams`).
-
-* [ ] stream mode not detected by `Response.queue` (`CurlAsyncByteStream.__aiter__`,
-  `CurlSyncByteStream.__iter__`),
-  but by transport `_stream_enabled` (passed to byte streams),
-  not depending on private `Response._stream`
-* [ ] errors on reading body still converted to httpx errors
-  (`_StreamBody.read` raises errors converted by session `to_error`,
-  expected to be `RequestException` as before, check with `tests/test_errors.py`)
-* [ ] `cffi0171` tox env (`curl-cffi>=0.17.1,<0.18`, or `==0.17.1b1` until released)
-* [ ] `Response.aclose` aborts transfer since 0.17.1, `quit_now` workaround
-  in `CurlAsyncByteStream.aclose` is skipped (attribute removed),
-  check `test_stream_closed_early` passes, README note of
-  backpressure and closing early to be limited to `curl_cffi<0.17.1`
-* [ ] request cancelled before response headers is handled since 0.17.1
-  (https://github.com/lexiforest/curl_cffi/pull/888), check
-  `_PoolTimeoutAsyncSession.abort_transfer` is no-op (by private
-  `AsyncCurl._curl2future`, still existing in 0.17.1b1), or skip it by version,
-  `test_cancelled_before_headers` passes
-* nothing to do, unchanged: `AsyncSession.init_pool`, `pop_curl`, `push_curl`,
-  `acurl` (overridden by `_PoolTimeoutAsyncSession`)
-* nothing to do, handled: `AsyncCurl.setopt` passes long values by value since 0.17.1
-  (https://github.com/lexiforest/curl_cffi/issues/901), used if
-  `lib._curl_multi_setopt` exists (raw `lib.curl_multi_setopt` binding removed),
-  checked with `0.17.1b1`
+* [ ] on 0.17.1 release: `cffi0171b1` tox env replaced by `cffi0170`
+  (`curl-cffi==0.17.0`), as `cffi017` resolves 0.17.1
+* [ ] workarounds of `curl_cffi<0.17.1` encapsulated in `_Legacy*` classes
+  (`_LegacyAsyncSession`, `_LegacyCurlAsyncByteStream`) by version flag,
+  instead of feature detection spread in code (`hasattr`, `getattr`,
+  `_curl2future` check), to be removed with `curl_cffi<0.17.1` support
 
 ## `CurlTransport` (sync) connections reuse
 

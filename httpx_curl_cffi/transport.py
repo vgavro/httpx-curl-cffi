@@ -238,10 +238,6 @@ class CurlAsyncByteStream(_AsyncByteStream):
         self._resp = resp
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        if not self._resp.queue:
-            # stream mode disabled
-            yield self._resp.content
-            return
         try:
             async for data in self._resp.aiter_content():
                 yield data
@@ -267,10 +263,6 @@ class CurlSyncByteStream(_SyncByteStream):
         self._resp = resp
 
     def __iter__(self) -> Iterator[bytes]:
-        if not self._resp.queue:
-            # stream mode disabled
-            yield self._resp.content
-            return
         try:
             yield from self._resp.iter_content()
         except _RequestError as _exc:
@@ -373,11 +365,6 @@ class BaseCurlTransport(Generic[SessionT]):
     _session: SessionT
     _stream_wrap_cls: ClassVar[type[CurlSyncByteStream | CurlAsyncByteStream]]
 
-    # Transport API should always return responses in stream mode,
-    # still you may force curl-cffi not to use stream ONLY in case of bugs,
-    # which should be fixed in curl-cffi anyway.
-    _stream_enabled: bool = True
-
     @staticmethod
     def _create_session_params(
         params: CurlTransportParams,
@@ -475,7 +462,7 @@ class BaseCurlTransport(Generic[SessionT]):
         connect = req.extensions["timeout"]["connect"]
         read = req.extensions["timeout"]["read"]
         # NOTE: `None` (no timeout) isn't supported in curl_cffi tuple,
-        # which is summed as read timeout (or total timeout without stream mode)
+        # which is summed as read timeout (in stream mode)
         if read is None:
             # no timeout, while connect timeout is libcurl default (300 seconds)
             return None
@@ -513,7 +500,8 @@ class BaseCurlTransport(Generic[SessionT]):
             "headers": req.headers.raw,
             "timeout": self._create_timeout(req),
             "interface": req.extensions.get("local_address"),
-            "stream": self._stream_enabled,
+            # responses are always streamed by transports API
+            "stream": True,
         }
 
     def _create_response(
