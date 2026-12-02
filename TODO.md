@@ -25,37 +25,3 @@ for each streamed request.
 * [ ] check `Session(curl_share=CurlShare(...))` with `CurlLockData.CONNECT`
   (`curl_share` argument since 0.17) for sharing connections cache
   between duplicated handles, see https://github.com/lexiforest/curl_cffi/issues/741
-
-## GitHub Actions on deprecated Node.js 20
-
-Runs warn "Node.js 20 is deprecated ... forced to run on Node.js 24",
-all JavaScript actions used are `node20` (checked 2026-12-01):
-
-| action | used | latest | node24 since |
-| --- | --- | --- | --- |
-| `actions/checkout` | v4 | v7 | v5 |
-| `astral-sh/setup-uv` | v5 | v10 | v7 |
-| `actions/upload-artifact` | v4 | v7 | v6 |
-| `actions/download-artifact` | v4 | v8 | v7 |
-| `softprops/action-gh-release` | v2 | v3 | v3 |
-| `pypa/gh-action-pypi-publish` | release/v1 | v1.14.3 | composite, not affected |
-
-* [ ] `test.yml`: `actions/checkout@v7`, `astral-sh/setup-uv@v10`
-* [ ] `release.yml`: `actions/checkout@v7` (`fetch-depth: 0` kept),
-  `astral-sh/setup-uv@v10`, `actions/upload-artifact@v7`,
-  `actions/download-artifact@v8`, `softprops/action-gh-release@v3`
-* [ ] check release on a test tag (e.g. `v0.0.0-test` pushed to a fork,
-  or `release.yml` dry run without `pypi-publish`), as it runs on tags only
-* breaking changes checked, none affecting current usage:
-  * `setup-uv`: v6 venv activation by `activate-environment` (not used,
-    `uvx` only), v9 `prune-cache: false` by default (more cache usage),
-    v10 cache disabled for `pull_request_target`, `workflow_run`, `release`
-    events with `enable-cache: auto` only (`enable-cache: true` is set,
-    workflows run on `push`)
-  * `checkout`: v6 credentials persisted to a separate file,
-    v7 fork PRs not checked out for `pull_request_target` / `workflow_run`
-  * `download-artifact`: v5 path changed for downloads by artifact ID only
-    (all artifacts downloaded to `artifact/`, unchanged),
-    v8 digest mismatch is an error by default
-  * `upload-artifact`: v7 adds `archive: false` (zipped by default, unchanged);
-    v4+ upload / download majors are compatible with each other
