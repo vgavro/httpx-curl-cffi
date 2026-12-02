@@ -2,6 +2,7 @@
 in the same cases, each case is checked with both (exact error class expected).
 """
 
+import asyncio
 import socket
 import ssl
 import struct
@@ -259,26 +260,46 @@ def test_error_by_message_default(code: int) -> None:
     assert list(names)[-1] == ""
 
 
-@pytest.mark.parametrize(
-    "transport",
-    [
-        lambda: httpx.AsyncHTTPTransport(limits=httpx.Limits(max_connections=1)),
-        lambda: AsyncCurlTransport(max_connections=1),
-    ],
-    ids=["httpx_async", "curl_async"],
-)
-async def test_pool_timeout(
-    servers: _Servers,
-    transport: Callable[[], httpx.AsyncBaseTransport],
-) -> None:
-    # the only connection is taken by streamed response, not closed yet
-    # (pool timeout is not implemented by sync transport, as curl is per thread)
+# NOTE: `max_connections` is ignored by `CurlTransport` (no limit)
+@pytest.mark.parametrize("transport", ["httpx_async", "curl_async"])
+async def test_pool_timeout(servers: _Servers, transport: str) -> None:
     url = servers.url(_respond(_RESPONSE_HEAD + b"partial", sleep=1))
     async with (
-        httpx.AsyncClient(transport=transport(), trust_env=False) as client,
+        PolymorphClient(
+            transport=_TRANSPORTS[transport](
+                {"limits": httpx.Limits(max_connections=1)},
+            ),
+            trust_env=False,
+        ) as client,
+        # the only connection is taken by streamed response, not closed yet
         client.stream("GET", url),
     ):
         with pytest.raises(httpx.PoolTimeout) as exc:
             await client.get(url, timeout=httpx.Timeout(5, pool=0.5))
     assert type(exc.value) is httpx.PoolTimeout
     assert exc.value.request.url == url
+
+
+def _silent(conn: socket.socket) -> None:
+    # request received, response not sent until closed by client
+    conn.recv(65536)
+    conn.recv(65536)
+
+
+@pytest.mark.parametrize("transport", ["httpx_async", "curl_async"])
+async def test_cancelled_before_headers(servers: _Servers, transport: str) -> None:
+    async with httpx.AsyncClient(
+        transport=_TRANSPORTS[transport]({"limits": httpx.Limits(max_connections=1)}),
+        trust_env=False,
+    ) as client:
+        task = asyncio.create_task(client.get(servers.url(_silent)))
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # the only connection is released (transfer aborted)
+        resp = await client.get(
+            servers.url(_respond(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")),
+            timeout=httpx.Timeout(5, pool=0.5),
+        )
+        assert resp.text == "OK"

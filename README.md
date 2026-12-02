@@ -26,18 +26,13 @@ pip install httpx-curl-cffi
 
 ```python
 from httpx import Client, AsyncClient
-from httpx_curl_cffi import CurlTransport, AsyncCurlTransport, CurlOpt
+from httpx_curl_cffi import CurlTransport, AsyncCurlTransport
 
 client = Client(transport=CurlTransport(impersonate="chrome", default_headers=True))
 client.get("https://tools.scrapfly.io/api/fp/ja3")
 
 async_client = AsyncClient(
-    transport=AsyncCurlTransport(
-        impersonate="chrome",
-        default_headers=True,
-        # required for parallel requests, see curl_cffi issues below
-        curl_options={CurlOpt.FRESH_CONNECT: True},
-    )
+    transport=AsyncCurlTransport(impersonate="chrome", default_headers=True),
 )
 ```
 
@@ -65,6 +60,80 @@ client = Client(transport=CurlTransport(impersonate="chrome", default_headers=Tr
 Responses and errors are created of the request's module,
 e.g. `httpx2.ConnectError` raised for `httpx2.Client`.
 httpx aliased by `httpx2.alias_httpx()` is supported as well.
+
+## Concurrency
+
+`httpx.Limits` (or `httpx2.Limits`) is accepted by transports as `limits`
+argument, as by native transports. Note that `limits` argument of
+`httpx.Client` is ignored on providing `transport` (as for native transports).
+
+```python
+import httpx
+from httpx_curl_cffi import AsyncCurlTransport
+
+client = httpx.AsyncClient(
+    transport=AsyncCurlTransport(
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+    ),
+)
+```
+
+### Limits
+
+* `max_connections`
+  * `AsyncCurlTransport` - concurrent requests, waiting for free connection
+    at most `httpx.Timeout.pool` (`httpx.PoolTimeout` raised), `None` is no limit,
+    `AsyncCurlTransport(max_connections=...)` shortcut is supported as well.
+    It's curl handles limit, which is the same as connections limit for HTTP/1.1,
+    but with HTTP/2 requests are multiplexed to the same connection by curl,
+    so it's still requests limit (while connections limit with native transports)
+  * `CurlTransport` - ignored, concurrent requests (of different threads)
+    are not limited, so `httpx.Timeout.pool` is ignored too
+    (`curl_cffi.requests.Session` has no curl handles pool)
+* `max_keepalive_connections` - connections cache size of curl
+  (`CURLMOPT_MAXCONNECTS` for `AsyncCurlTransport`,
+  `CURLOPT_MAXCONNECTS` for `CurlTransport`),
+  `0` is closing connections after each request (`CURLOPT_FORBID_REUSE`),
+  not set on `AsyncCurlTransport(async_curl=...)` as it may be shared
+* `keepalive_expiry` - seconds of connection idle to be reused
+  (`CURLOPT_MAXAGE_CONN`), rounded up to integer
+
+Without `limits` libcurl and curl_cffi defaults are used (not httpx defaults):
+`AsyncCurlTransport` has 10 `max_connections`,
+cache size is 4 times of curl handles for `AsyncCurlTransport`
+and 5 for `CurlTransport`, `keepalive_expiry` is 118 seconds.
+
+### Connections reuse
+
+* `AsyncCurlTransport` reuses connections of all requests
+  (connections cache of curl multi handle)
+* `CurlTransport` doesn't reuse connections with `curl_cffi>=0.15`,
+  as curl handle is duplicated (with empty connections cache)
+  for each request in stream mode, so `max_keepalive_connections`
+  and `keepalive_expiry` have effect with `curl_cffi<0.15` only
+  (curl handle per thread, responses are not streamed)
+  <https://github.com/lexiforest/curl_cffi/issues/741>
+* Simultaneous asynchronous requests reusing HTTP/2 connection
+  fail with `curl_cffi<0.16` (curl errors 55, 56), which requires to set
+  `AsyncCurlTransport(curl_options={CurlOpt.FRESH_CONNECT: True})`
+  (connections are not reused then)
+  <https://github.com/lexiforest/curl_cffi/issues/302>
+  <https://github.com/lexiforest/curl_cffi/issues/319>
+
+### Connections release
+
+* Streamed response holds its connection until closed (as with native transports)
+* Closing response before body is read aborts transfer with `curl_cffi<0.17.1`
+  only on next received chunk (waiting for it, up to `httpx.Timeout.read`),
+  while it's aborted at once since
+  (`AsyncCurlTransport` sets `Response.quit_now` on close,
+  as `curl_cffi.requests.Response.aclose` waits for the whole body before)
+  <https://github.com/lexiforest/curl_cffi/pull/888>
+* `AsyncCurlTransport` request cancelled before response headers
+  keeps transfer running in background with `curl_cffi<0.17.1`
+  (holding connection until response ended, never for endless response),
+  aborted by `AsyncCurlTransport` (removing curl handle of request)
+  <https://github.com/lexiforest/curl_cffi/issues/845>
 
 ## Proxy from environment variables
 
@@ -102,11 +171,15 @@ client = httpx.Client(  # or httpx.AsyncClient
 
 ## `curl_cffi` issues
 
-* `httpx.Timeout.pool` is ignored, should be implemented in `curl_cffi`
-* Simultaneous asynchronous requests requires to set
-  `CurlTransport.curl_options={CurlOpt.FRESH_CONNECT: True}`
-  <https://github.com/lexiforest/curl_cffi/issues/302>
-  <https://github.com/lexiforest/curl_cffi/issues/319>
+* Responses streamed with `curl_cffi<0.17.1` are received by curl
+  without backpressure (to unbounded queue, regardless of reading),
+  so slowly read large body is buffered in memory
+  <https://github.com/lexiforest/curl_cffi/issues/798>
+  <https://github.com/lexiforest/curl_cffi/pull/888>
+* `AsyncCurl.setopt` passes long values by pointer in `curl_cffi>=0.15,<0.17.1`
+  (pointer address is used as value by libcurl),
+  `CURLMOPT_MAXCONNECTS` is set by `curl_multi_setopt` directly before
+  <https://github.com/lexiforest/curl_cffi/issues/901>
 * `CurlTransport` (sync) responses are read in memory (not streamed)
   with `curl_cffi<0.15`, as its stream mode crashes the process
   on errors before response headers (connection refused, timeouts etc.)
@@ -121,6 +194,9 @@ client = httpx.Client(  # or httpx.AsyncClient
 ## Known limitations
 
 * `httpx.Timeout.write` is ignored (`libcurl` limitation)
+* `httpx.Timeout.connect` is libcurl default (300 seconds)
+  if `httpx.Timeout.read` is `None` (no timeout) or `connect` is `None`,
+  as `curl_cffi` request timeout is `(connect, read)` (summed) or `None`
 * `CurlTransport.verify` as `ssl.SSLContext` isn't supported
   (because `OpenSSL` is not used)
 * `CurlTransport.trust_env` argument is ignored,
