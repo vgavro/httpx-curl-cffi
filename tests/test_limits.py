@@ -72,8 +72,8 @@ def server(server_factory: Callable[[], _Server]) -> _Server:
     return server_factory()
 
 
-# NOTE: sync curl transport doesn't reuse connections in stream mode
-# (curl_cffi>=0.15), as curl handle is duplicated for each request
+# NOTE: sync curl transport doesn't reuse connections in stream mode,
+# as curl handle is duplicated for each request
 _REUSING_TRANSPORTS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "httpx": lambda kwargs: httpx.HTTPTransport(**kwargs),
     "httpx_async": lambda kwargs: httpx.AsyncHTTPTransport(**kwargs),

@@ -7,7 +7,7 @@ import pytest
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
-from httpx_curl_cffi import AsyncCurlTransport, CurlOpt, CurlTransport
+from httpx_curl_cffi import AsyncCurlTransport, CurlOpt
 from tests.conftest import PolymorphClient, httpx
 
 CHUNK = b"x" * 1024
@@ -177,12 +177,6 @@ async def test_body_iterator_redirect(
         _echo_framing,
     )
     url = httpserver.url_for("/redirect")
-    if CurlTransport._stream_request_enabled:  # noqa: SLF001
-        # as native httpx transports, streams are not replayed
-        with pytest.raises(httpx.StreamConsumed):
-            await client.post(url, content=_body(client), follow_redirects=True)
-    else:
-        # read into memory before
-        resp = await client.post(url, content=_body(client), follow_redirects=True)
-        resp.raise_for_status()
-        assert resp.text.endswith(f" None {SIZE}")
+    # as native httpx transports, streams are not replayed
+    with pytest.raises(httpx.StreamConsumed):
+        await client.post(url, content=_body(client), follow_redirects=True)

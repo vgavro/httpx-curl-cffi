@@ -36,7 +36,7 @@ of private `Response._stream` (`_StreamBody` / `_AsyncStreamBody` of
 
 ## `CurlTransport` (sync) connections reuse
 
-Still not reused in stream mode with `curl_cffi>=0.15` (including 0.17.1b1),
+Still not reused in stream mode (including 0.17.1b1),
 as `Session._request_once` duplicates curl handle (with empty connections cache)
 for each streamed request.
 

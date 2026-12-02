@@ -1,15 +1,12 @@
 import asyncio
 import math
-import re
 import ssl
 import sys
 from asyncio import AbstractEventLoop
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextvars import ContextVar
-from datetime import timedelta
 from functools import cache
 from http.cookiejar import Cookie, CookieJar
-from importlib.metadata import version
 from pathlib import PurePath
 from types import ModuleType
 from typing import (
@@ -17,7 +14,6 @@ from typing import (
     Any,
     ClassVar,
     Generic,
-    Literal,
     TypeAlias,
     TypedDict,
     TypeVar,
@@ -43,7 +39,9 @@ from curl_cffi import (
 from curl_cffi._wrapper import ffi as _ffi
 from curl_cffi._wrapper import lib as _lib
 from curl_cffi.requests import Response as _CurlResponse
+from curl_cffi.requests.exceptions import RequestException as _RequestError
 from curl_cffi.requests.impersonate import (
+    BrowserTypeLiteral,
     ExtraFingerprints,
     ExtraFpDict,
 )
@@ -52,6 +50,9 @@ from curl_cffi.requests.session import (
 )
 from curl_cffi.requests.session import (
     BaseSession as _BaseSession,
+)
+from curl_cffi.requests.session import (
+    BaseSessionParams as _BaseSessionParams,
 )
 from curl_cffi.requests.session import (
     Session as _SyncSession,
@@ -69,41 +70,6 @@ else:
         import httpx2
     except ImportError:
         httpx2 = None
-
-if TYPE_CHECKING:
-    from curl_cffi.requests.impersonate import (
-        BrowserTypeLiteral,
-    )
-else:
-    try:
-        from curl_cffi.requests.impersonate import (
-            BrowserTypeLiteral,
-        )
-    except ImportError:
-        # marked to be removed in curl_cffi>=1.0
-        from curl_cffi.requests.impersonate import BrowserType
-
-        BrowserTypeLiteral = Literal[tuple(e.value for e in BrowserType)]
-
-if TYPE_CHECKING:
-    from curl_cffi.requests.session import (
-        BaseSessionParams as _BaseSessionParams,
-    )
-else:
-    try:
-        from curl_cffi.requests.session import (
-            BaseSessionParams as _BaseSessionParams,
-        )
-    except ImportError:
-        _BaseSessionParams = dict[str, Any]
-
-if TYPE_CHECKING:
-    from curl_cffi.requests.exceptions import RequestException as _RequestError
-else:
-    try:
-        from curl_cffi.requests.exceptions import RequestException as _RequestError
-    except ImportError:
-        from curl_cffi.requests.errors import RequestsError as _RequestError
 
 
 _Request: TypeAlias = "httpx.Request | httpx2.Request"
@@ -399,10 +365,6 @@ def _create_limits_options(limits: _Limits) -> dict[CurlOpt, Any]:
     return options
 
 
-# not split by ".", as pre-releases may be "0.16rc1" (not "0.16.0rc1")
-_CURL_CFFI_VERSION = tuple(int(x) for x in re.findall(r"\d+", version("curl-cffi"))[:2])
-
-
 SessionT = TypeVar("SessionT", bound=_BaseSession)
 
 
@@ -415,10 +377,6 @@ class BaseCurlTransport(Generic[SessionT]):
     # still you may force curl-cffi not to use stream ONLY in case of bugs,
     # which should be fixed in curl-cffi anyway.
     _stream_enabled: bool = True
-
-    # Request content is streamed by curl as iterable in curl_cffi>=0.16
-    # (pausing on async iterables), read into memory before
-    _stream_request_enabled: bool = _CURL_CFFI_VERSION >= (0, 16)
 
     @staticmethod
     def _create_session_params(
@@ -503,13 +461,12 @@ class BaseCurlTransport(Generic[SessionT]):
     ) -> list[tuple[bytes, bytes]]:
         return [(h, v or b"") for h, v in raw_headers]
 
-    def _is_request_streamed(self, req: _Request) -> bool:
+    @staticmethod
+    def _is_request_streamed(req: _Request) -> bool:
+        # content is iterated by curl (pausing on async iterables),
         # in-memory content (also empty) is not streamed, as curl uploads
         # with `Transfer-Encoding: chunked` streams without `Content-Length`
-        return self._stream_request_enabled and not isinstance(
-            req.stream,
-            _httpx_of(req).ByteStream,
-        )
+        return not isinstance(req.stream, _httpx_of(req).ByteStream)
 
     @staticmethod
     def _create_timeout(req: _Request) -> tuple[float, float] | None:
@@ -595,21 +552,13 @@ class BaseCurlTransport(Generic[SessionT]):
 
         # `response.elapsed` will be updated by `httpx.Client` one more time
         # when stream will be closed
-        if isinstance(_resp.elapsed, timedelta):
-            resp.elapsed = _resp.elapsed
-        else:
-            resp.elapsed = timedelta(seconds=_resp.elapsed)
+        resp.elapsed = _resp.elapsed
         return resp
 
 
 class CurlTransport(BaseCurlTransport[_SyncSession], _BaseTransport):
     _session_cls: type[_SyncSession] = _SyncSession
     _stream_wrap_cls = CurlSyncByteStream
-    # NOTE: stream mode crashes in curl_cffi<0.15 on errors before response headers,
-    # as curl handle is reset by two threads concurrently (heap corruption)
-    # https://github.com/lexiforest/curl_cffi/issues/471
-    # https://github.com/lexiforest/curl_cffi/pull/697
-    _stream_enabled = _CURL_CFFI_VERSION >= (0, 15)
 
     def __init__(
         self,
@@ -639,12 +588,7 @@ class CurlTransport(BaseCurlTransport[_SyncSession], _BaseTransport):
         if not self._is_request_streamed(request):
             request.read()
         try:
-            # NOTE: cast as `Response | None` inferred by pyright
-            # of unannotated `Session.request` in curl_cffi 0.15
-            _resp = cast(
-                "_CurlResponse",
-                self._session.request(**self._create_request_params(request)),
-            )
+            _resp = self._session.request(**self._create_request_params(request))
             return self._create_response(request, _resp)
         except _RequestError as _exc:
             raise _create_error(request, _exc) from _exc
@@ -698,9 +642,8 @@ class _PoolTimeoutAsyncSession(_AsyncSession):  # type: ignore[type-arg, unused-
                 acurl.setopt(CurlMOpt.MAXCONNECTS, self.maxconnects)
             else:
                 # NOTE: not by `AsyncCurl.setopt` before curl_cffi 0.17.1,
-                # as long values are passed by pointer in curl_cffi>=0.15
-                # (pointer address is used as value by libcurl),
-                # and not accepted in curl_cffi<0.15
+                # as long values are passed by pointer
+                # (pointer address is used as value by libcurl)
                 # https://github.com/lexiforest/curl_cffi/issues/901
                 _lib.curl_multi_setopt(
                     acurl._curlm,  # noqa: SLF001

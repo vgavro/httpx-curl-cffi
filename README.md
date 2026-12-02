@@ -107,18 +107,10 @@ and 5 for `CurlTransport`, `keepalive_expiry` is 118 seconds.
 
 * `AsyncCurlTransport` reuses connections of all requests
   (connections cache of curl multi handle)
-* `CurlTransport` doesn't reuse connections with `curl_cffi>=0.15`,
-  as curl handle is duplicated (with empty connections cache)
-  for each request in stream mode, so `max_keepalive_connections`
-  and `keepalive_expiry` have effect with `curl_cffi<0.15` only
-  (curl handle per thread, responses are not streamed)
+* `CurlTransport` doesn't reuse connections, as curl handle is duplicated
+  (with empty connections cache) for each request in stream mode,
+  so `max_keepalive_connections` and `keepalive_expiry` have no effect
   <https://github.com/lexiforest/curl_cffi/issues/741>
-* Simultaneous asynchronous requests reusing HTTP/2 connection
-  fail with `curl_cffi<0.16` (curl errors 55, 56), which requires to set
-  `AsyncCurlTransport(curl_options={CurlOpt.FRESH_CONNECT: True})`
-  (connections are not reused then)
-  <https://github.com/lexiforest/curl_cffi/issues/302>
-  <https://github.com/lexiforest/curl_cffi/issues/319>
 
 ### Connections release
 
@@ -176,20 +168,10 @@ client = httpx.Client(  # or httpx.AsyncClient
   so slowly read large body is buffered in memory
   <https://github.com/lexiforest/curl_cffi/issues/798>
   <https://github.com/lexiforest/curl_cffi/pull/888>
-* `AsyncCurl.setopt` passes long values by pointer in `curl_cffi>=0.15,<0.17.1`
+* `AsyncCurl.setopt` passes long values by pointer in `curl_cffi<0.17.1`
   (pointer address is used as value by libcurl),
   `CURLMOPT_MAXCONNECTS` is set by `curl_multi_setopt` directly before
   <https://github.com/lexiforest/curl_cffi/issues/901>
-* `CurlTransport` (sync) responses are read in memory (not streamed)
-  with `curl_cffi<0.15`, as its stream mode crashes the process
-  on errors before response headers (connection refused, timeouts etc.)
-  <https://github.com/lexiforest/curl_cffi/issues/471>
-  <https://github.com/lexiforest/curl_cffi/pull/697>
-* `httpx.Request` streamed content (iterators, async iterators, multipart files)
-  is read in memory before sending with `curl_cffi<0.16`,
-  as iterable content isn't supported before,
-  so non-replayable streams are replayed on redirects
-  (instead of raising `httpx.StreamConsumed` as native transports)
 
 ## Known limitations
 

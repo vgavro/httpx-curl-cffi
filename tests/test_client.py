@@ -11,7 +11,6 @@ import pytest
 import zstandard
 from pytest_httpserver import HTTPServer
 
-from httpx_curl_cffi import CurlTransport
 from tests.conftest import PolymorphClient, httpx
 
 HTTPX_USER_AGENT = httpx.Client().headers["user-agent"]
@@ -203,9 +202,6 @@ async def test_stream_closed_early(
     endless_server: _EndlessServer,
     client: PolymorphClient,
 ) -> None:
-    if not client.is_async and not CurlTransport._stream_enabled:  # noqa: SLF001
-        pytest.skip("response is read on request, as stream mode is disabled")
-
     start = time.monotonic()
     async with client.stream("GET", endless_server.url) as resp:
         if isinstance(resp.stream, httpx.SyncByteStream):

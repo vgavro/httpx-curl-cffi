@@ -29,7 +29,7 @@ classifiers = [
 ]
 
 dependencies = [
-  "curl-cffi>=0.7.0",
+  "curl-cffi>=0.16",
   # decoders of encodings accepted by impersonated browsers (e.g. chrome
   # sends `Accept-Encoding: gzip, deflate, br, zstd`), decoded by httpx,
   # as by its own transports, zstd one since 0.27.1
